@@ -19,7 +19,7 @@ The scanner reports colour and symbol separately, so matching is `(!call.color |
 
 ## Hosting / deploying
 - Live at **https://mythinkteam.github.io/sticker-scanner/** (GitHub Pages, repo `mythinkteam/sticker-scanner`, branch `main`, root).
-- To update: commit + push the changed files; Pages republishes in ~1 min. Bump `VERSION` in `sw.js` on every release so installed copies refresh.
+- To update: commit + push the changed files; Pages republishes in ~1 min. Bump `VERSION` in `sw.js` on every release. `sw.js` is network-first (cache only when offline) and the page reloads itself once when a new worker takes over; the old cache-first worker kept showing stale versions after refreshes.
 - Camera needs https (or localhost). Netlify Drop hit its daily limit. A local PC server was tried, but the `.bat`/PowerShell server is killed instantly on this PC (probably McAfee), so don't rely on `Start Scanner Server.bat` / `serve.ps1`.
 - `android/` + `android/build-workflow.yml` = optional Capacitor wrapper that builds an APK on GitHub Actions (native full brightness, keep-screen-on, native TTS via `window.AndroidTTS`). The owner said he does **not** want an APK for now. Don't add the workflow unless asked.
 
