@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Sticker Scan">
+<title>Sticker Scanner</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+/* Layout: the top of the screen (next to the front camera) is a pure white light panel that lights the
+   sticker; the camera preview sits at the bottom. */
+:root{
+  --light:#ffffff; --ink:#111318; --mute:#5d6372; --panel:#eef0f3;
+  --dark:#101218; --dark-panel:#1a1d26;
+  --RED:#e02020; --YELLOW:#f2d600; --GREEN:#4fa80a; --BLUE:#00aee8;
+  --accent:#111318;
+}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{margin:0;background:var(--dark);color:var(--ink);
+  font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+button{font:inherit;color:inherit;border:0;cursor:pointer}
+button:focus-visible{outline:3px solid var(--BLUE);outline-offset:2px}
+
+.stage{height:100dvh;display:flex;flex-direction:column;
+  padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+
+/* ---- top: light panel ---- */
+.lightpanel{flex:1;min-height:0;background:var(--light);display:flex;flex-direction:column;
+  padding:calc(env(safe-area-inset-top) + 8px) 14px 12px;transition:background .2s}
+body:not(.lit) .lightpanel{background:var(--dark);color:#f3f4f7;--mute:#9aa0b0;--panel:var(--dark-panel)}
+.bar{display:flex;align-items:center;gap:8px}
+.bar h1{flex:1;margin:0;font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
+.dots{display:inline-flex;gap:3px}.dots i{width:8px;height:8px;border-radius:2px;display:block}
+.icon-btn{width:44px;height:44px;border-radius:12px;background:transparent;display:grid;place-items:center;color:var(--mute)}
+.icon-btn[aria-pressed=true]{color:inherit;background:var(--panel)}
+.icon-btn svg{width:22px;height:22px}
+
+.readout{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:6px;padding:8px 0}
+.readout .thumb{width:min(42vw,170px);aspect-ratio:174/106;border-radius:12px;overflow:hidden;
+  box-shadow:0 0 0 4px var(--accent);transition:box-shadow .15s;background:var(--panel)}
+.readout .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.name{font-size:clamp(30px,9vw,44px);font-weight:800;line-height:1.05;margin:6px 0 0}
+.sub{font-size:14px;color:var(--mute);min-height:20px}
+.tags{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}
+.tip{font-size:13px;color:var(--mute);text-align:center;margin:0}
+
+/* ---- bottom: camera ---- */
+.cam{background:#000;flex:none;display:flex;justify-content:center}
+.finder{position:relative;width:min(100vw,46dvh);aspect-ratio:1;overflow:hidden;background:#000}
+.flip{position:absolute;inset:0}.flip.mirror{transform:scaleX(-1)}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.guide{position:absolute;left:7%;top:7%;width:86%;height:86%}
+.guide canvas,.guide img{position:absolute;inset:0;width:100%;height:100%}
+.corner{position:absolute;width:28px;height:28px;border:4px solid rgba(255,255,255,.85)}
+.corner.tl{left:-2px;top:-2px;border-right:0;border-bottom:0;border-radius:12px 0 0 0}
+.corner.tr{right:-2px;top:-2px;border-left:0;border-bottom:0;border-radius:0 12px 0 0}
+.corner.bl{left:-2px;bottom:-2px;border-right:0;border-top:0;border-radius:0 0 0 12px}
+.corner.br{right:-2px;bottom:-2px;border-left:0;border-top:0;border-radius:0 0 12px 0}
+.finder.locked .corner{border-color:var(--accent)}
+.hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);max-width:92%;color:#fff;
+  background:rgba(10,12,16,.72);padding:6px 12px;border-radius:999px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.start{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
+  background:#0b0d12;color:#fff;text-align:center;padding:16px}
+.start p{margin:0;color:#9aa0b0;font-size:14px;max-width:32ch}
+.primary{background:#fff;color:#0b0d12;font-weight:700;padding:12px 24px;border-radius:14px;min-height:48px;font-size:17px}
+.ghost{background:transparent;color:#fff;text-decoration:underline;text-underline-offset:3px;min-height:44px;padding:0 10px;font-size:14px}
+.err{color:#ff8a8a!important}
+
+/* ---- below the fold ---- */
+.more{background:var(--dark);color:#f3f4f7;padding:16px 14px 40px;display:grid;gap:12px}
+.more h2{font-size:14px;color:#9aa0b0;font-weight:600;margin:0;display:flex;justify-content:space-between;align-items:center}
+.more h2 button{background:none;color:#9aa0b0;font-size:13px;min-height:32px}
+.hist{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.hist li{display:flex;align-items:center;gap:10px;background:var(--dark-panel);border-radius:12px;padding:6px 10px 6px 6px}
+.hist li img{width:46px;height:28px;border-radius:5px;object-fit:cover}
+.hist li span{flex:1;font-weight:600}
+.hist li time{color:#9aa0b0;font-size:13px;font-variant-numeric:tabular-nums}
+.hist .empty{background:none;color:#9aa0b0;font-size:14px}
+details{background:var(--dark-panel);border-radius:14px;padding:10px 14px;font-size:14px;color:#9aa0b0}
+details summary{cursor:pointer;min-height:28px}
+.dbg{display:flex;gap:10px;margin-top:8px;align-items:flex-start}
+.dbg canvas{width:120px;height:120px;border-radius:8px;background:#000}
+.dbg pre{margin:0;font-size:12px;white-space:pre-wrap;color:#f3f4f7}
+input[type=file]{display:none}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body class="lit">
+<div class="stage">
+  <section class="lightpanel" id="lightpanel">
+    <div class="bar">
+      <h1><span class="dots" aria-hidden="true"><i style="background:var(--RED)"></i><i style="background:var(--YELLOW)"></i><i style="background:var(--GREEN)"></i><i style="background:var(--BLUE)"></i></span>Sticker Scanner</h1>
+      <button class="icon-btn" id="lightBtn" aria-pressed="true" aria-label="Screen light" title="Use the screen as a light">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+      <button class="icon-btn" id="voiceBtn" aria-pressed="true" aria-label="Read results aloud" title="Read results aloud">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path id="waves" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+      </button>
+      <button class="icon-btn" id="flipBtn" aria-pressed="false" aria-label="Switch camera" title="Switch front / back camera">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><path d="M9.5 13a2.5 2.5 0 0 1 4.6-1.4M14.5 13a2.5 2.5 0 0 1-4.6 1.4"/></svg>
+      </button>
+    </div>
+
+    <div class="readout" id="readout" aria-live="polite">
+      <div class="thumb" id="thumb" hidden></div>
+      <p class="name" id="name">Show a sticker</p>
+      <div class="sub" id="sub">Hold it up to the top of the phone</div>
+      <div class="tags" id="tags"></div>
+    </div>
+    <p class="tip" id="tip">Brightness all the way up · 15–25 cm away · tilt slightly if it shines</p>
+  </section>
+
+  <section class="cam">
+    <div class="finder" id="finder" aria-label="Camera view">
+      <div class="flip mirror" id="flip">
+        <video id="video" playsinline muted autoplay></video>
+        <div class="guide"><img id="still" alt="" hidden><canvas id="overlay" width="240" height="240"></canvas>
+          <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span></div>
+      </div>
+      <div class="hint" id="hint" role="status">Hold a sticker inside the frame</div>
+      <div class="start" id="start">
+        <button class="primary" id="startBtn">Start scanning</button>
+        <button class="ghost" id="photoBtn">Or test with a photo</button>
+        <p class="err" id="err" hidden></p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<section class="more">
+  <h2>Recent scans <button id="clearBtn">Clear</button></h2>
+  <ol class="hist" id="hist"></ol>
+  <details id="dbgBox">
+    <summary>What the scanner sees</summary>
+    <div class="dbg"><canvas id="dbgCanvas" width="240" height="240"></canvas><pre id="dbgText">–</pre></div>
+  </details>
+</section>
+<input type="file" id="file" accept="image/*">
+
+<script src="classifier.js"></script>
+<script src="data.js"></script>
+<script>
+{
+  const CV = window.StickerCV;
+  const TEMPLATES = CV.decodeTemplates(Uint8Array.from(atob(window.SHAPE_TEMPLATES_B64), c => c.charCodeAt(0)));
+  const SIZE = 240, GUIDE = 0.86;
+  const COLOR_CSS = { RED: '#e02020', YELLOW: '#f2d600', GREEN: '#4fa80a', BLUE: '#00aee8' };
+  const SHAPE_WORD = { ARROW: 'arrow', BOLT: 'bolt', BONE: 'bone', CIRCLE: 'circle', CLOUD: 'cloud', DONUT: 'donut', INFINITY: 'infinity', PLUS: 'plus', SQUARE: 'square', STAR: 'star' };
+  const SPEAK_SHAPE = { BOLT: 'lightning bolt' };
+  const $ = id => document.getElementById(id);
+  const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
+  const work = document.createElement('canvas'); work.width = work.height = SIZE;
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  const dctx = $('dbgCanvas').getContext('2d');
+
+  let stream = null, facing = 'user', running = false, voice = true, light = true, wakeLock = null;
+  let recent = [], shown = null, lastAnnounced = null, emptyFrames = 0, history = [];
+  try {
+    history = JSON.parse(localStorage.getItem('stickerHistory') || '[]');
+    voice = localStorage.getItem('stickerVoice') !== 'off';
+    light = localStorage.getItem('stickerLight') !== 'off';
+  } catch (e) {}
+
+  const pretty = l => { const [c, s] = l.split('_'); return c[0] + c.slice(1).toLowerCase() + ' ' + SHAPE_WORD[s]; };
+  const spoken = l => { const [c, s] = l.split('_'); return c.toLowerCase() + ' ' + (SPEAK_SHAPE[s] || s.toLowerCase()); };
+
+  // ---------- camera ----------
+  async function startCamera() {
+    $('err').hidden = true;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+      return showErr(window.isSecureContext ? 'This browser cannot open the camera.' : 'The camera needs a secure (https://) page.');
+    stopCamera();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    } catch (e) {
+      return showErr(e.name === 'NotAllowedError' ? 'Camera permission was blocked. Allow it in your browser settings, then try again.' : 'Could not open the camera (' + e.name + ').');
+    }
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    const track = stream.getVideoTracks()[0];
+    const st = track.getSettings ? track.getSettings() : {};
+    $('flip').classList.toggle('mirror', st.facingMode ? st.facingMode === 'user' : facing === 'user');
+    $('flipBtn').setAttribute('aria-pressed', String(facing !== 'user'));
+    $('start').hidden = true; $('still').hidden = true;
+    tuneCamera(track); keepAwake();
+    running = true; recent = []; lastAnnounced = null;
+    requestAnimationFrame(loop);
+  }
+  function stopCamera() { running = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
+  function showErr(m) { $('err').textContent = m; $('err').hidden = false; $('start').hidden = false; }
+
+  // Meter exposure on the centre (the sticker), not the bright wall behind it. Android Chrome honours this.
+  async function tuneCamera(track) {
+    if (!track || !track.getCapabilities) return;
+    const cap = track.getCapabilities(), adv = {};
+    if (cap.exposureMode && cap.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+    if ('pointsOfInterest' in cap) adv.pointsOfInterest = [{ x: 0.5, y: 0.5 }];
+    if (cap.exposureCompensation) adv.exposureCompensation = Math.min(cap.exposureCompensation.max, Math.max(cap.exposureCompensation.min, 0.7));
+    if (cap.whiteBalanceMode && cap.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
+    if (cap.focusMode && cap.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+    for (const k of Object.keys(adv)) { try { await track.applyConstraints({ advanced: [{ [k]: adv[k] }] }); } catch (e) {} }
+  }
+  async function keepAwake() {
+    try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) {}
+  }
+
+  // ---------- frame loop: analyse every camera frame ----------
+  let busy = false;
+  function loop() {
+    if (!running) return;
+    requestAnimationFrame(loop);
+    if (busy || video.readyState < 2 || !video.videoWidth) return;
+    busy = true;
+    const vw = video.videoWidth, vh = video.videoHeight, side = Math.min(vw, vh) * GUIDE;
+    wctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, SIZE, SIZE);
+    handle(CV.analyze(wctx.getImageData(0, 0, SIZE, SIZE), TEMPLATES), true);
+    busy = false;
+  }
+
+  // ---------- decide quickly ----------
+  // Lock on as soon as two frames in a row agree (or one very sure frame), instead of waiting ~0.5 s.
+  function handle(r, live) {
+    drawOverlay(r); drawDebug(r);
+    if (!live) { if (r.found) { lastAnnounced = null; lock(r.label, r.confidence); } else setHint(r.reason); return; }
+    recent.push(r.found && r.confidence >= 0.15 ? { l: r.label, c: r.confidence } : null);
+    if (recent.length > 5) recent.shift();
+    if (!r.found) {
+      setHint(r.reason);
+      if (++emptyFrames > 12) { lastAnnounced = null; $('finder').classList.remove('locked'); }
+      return;
+    }
+    emptyFrames = 0;
+    const a = recent[recent.length - 1], b = recent[recent.length - 2];
+    const counts = {};
+    for (const v of recent) if (v) counts[v.l] = (counts[v.l] || 0) + 1;
+    let pick = null;
+    if (a && a.c >= 0.8 && (!b || b.l === a.l || shown === a.l)) pick = a.l;      // one very sure frame
+    else if (a && b && a.l === b.l && a.c + b.c >= 0.6) pick = a.l;               // two agreeing frames
+    else { const top = Object.entries(counts).sort((x, y) => y[1] - x[1])[0]; if (top && top[1] >= 3) pick = top[0]; }
+    if (pick) lock(pick, a ? a.c : 0.5); else setHint('Reading…');
+  }
+
+  function setHint(t) { $('hint').textContent = t; }
+
+  function lock(label, conf) {
+    const color = label.split('_')[0];
+    document.documentElement.style.setProperty('--accent', COLOR_CSS[color]);
+    $('finder').classList.add('locked');
+    setHint(pretty(label));
+    if (label !== shown) showResult(label);
+    if (label !== lastAnnounced) { lastAnnounced = label; announce(label); }
+  }
+
+  function showResult(label) {
+    shown = label;
+    $('name').textContent = pretty(label);
+    $('sub').textContent = label;
+    const img = window.STICKER_IMAGES[label];
+    const t = $('thumb'); t.innerHTML = '';
+    if (img) { const el = new Image(); el.src = img; el.alt = pretty(label) + ' sticker'; t.appendChild(el); t.hidden = false; }
+    const tags = window.RFID_TAGS[label] || [];
+    $('tags').textContent = tags.length ? 'RFID ' + tags.join(' · ') : '';
+  }
+
+  function speak(label) {
+    if (!voice || !('speechSynthesis' in window)) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(spoken(label)); u.rate = 1.1;
+    speechSynthesis.speak(u);
+  }
+  function announce(label) {
+    speak(label);
+    if (navigator.vibrate) navigator.vibrate(50);
+    history.unshift({ label, t: Date.now() }); history = history.slice(0, 15);
+    try { localStorage.setItem('stickerHistory', JSON.stringify(history)); } catch (e) {}
+    renderHistory();
+  }
+  function renderHistory() {
+    const ol = $('hist'); ol.innerHTML = '';
+    if (!history.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = 'Scanned stickers will appear here.'; ol.appendChild(li); return; }
+    for (const h of history) {
+      const li = document.createElement('li');
+      const img = new Image(); img.src = window.STICKER_IMAGES[h.label] || ''; img.alt = '';
+      const s = document.createElement('span'); s.textContent = pretty(h.label);
+      const tm = document.createElement('time'); const d = new Date(h.t);
+      tm.dateTime = d.toISOString(); tm.textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      li.append(img, s, tm); ol.appendChild(li);
+    }
+  }
+
+  function drawOverlay(r) {
+    octx.clearRect(0, 0, SIZE, SIZE);
+    if (!r.found || !r.hull) return;
+    octx.lineWidth = 3; octx.lineJoin = 'round'; octx.strokeStyle = COLOR_CSS[r.color] || '#fff';
+    octx.beginPath(); r.hull.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
+  }
+  function drawDebug(r) {
+    if (!$('dbgBox').open) return;
+    const src = wctx.getImageData(0, 0, SIZE, SIZE), id = dctx.createImageData(SIZE, SIZE);
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      const on = r.shapeLab && r.shapeLab[i] === r.shapeId;
+      for (let k = 0; k < 3; k++) id.data[4 * i + k] = on ? 255 : src.data[4 * i + k] * 0.45;
+      id.data[4 * i + 3] = 255;
+    }
+    dctx.putImageData(id, 0, 0);
+    $('dbgText').textContent = !r.found ? r.reason :
+      `${r.label}  conf ${r.confidence.toFixed(2)}\n` + r.ranked.slice(0, 3).map(x => `${x.shape.padEnd(9)} ${x.d.toFixed(1)}`).join('\n') +
+      `\ncolour share ${r.ring.colourShare.toFixed(2)}  holes ${r.features.holes}`;
+  }
+
+  // ---------- photo test ----------
+  $('file').addEventListener('change', e => {
+    const f = e.target.files[0]; if (!f) return;
+    const img = new Image();
+    img.onload = () => {
+      const k = SIZE / Math.max(img.width, img.height), w = img.width * k, h = img.height * k;
+      wctx.fillStyle = '#808080'; wctx.fillRect(0, 0, SIZE, SIZE);
+      wctx.drawImage(img, (SIZE - w) / 2, (SIZE - h) / 2, w, h);
+      URL.revokeObjectURL(img.src);
+      stopCamera(); video.srcObject = null;
+      $('still').src = work.toDataURL(); $('still').hidden = false;
+      $('flip').classList.remove('mirror'); $('start').hidden = true;
+      handle(CV.analyze(wctx.getImageData(0, 0, SIZE, SIZE), TEMPLATES), false);
+      setTimeout(() => { $('start').hidden = false; }, 4000);
+    };
+    img.src = URL.createObjectURL(f);
+    e.target.value = '';
+  });
+
+  // ---------- controls ----------
+  function setVoice(on) {
+    voice = on; $('voiceBtn').setAttribute('aria-pressed', String(on)); $('waves').style.display = on ? '' : 'none';
+    try { localStorage.setItem('stickerVoice', on ? 'on' : 'off'); } catch (e) {}
+  }
+  function setLight(on) {
+    light = on; document.body.classList.toggle('lit', on); $('lightBtn').setAttribute('aria-pressed', String(on));
+    document.querySelector('meta[name=theme-color]').content = on ? '#ffffff' : '#101218';
+    try { localStorage.setItem('stickerLight', on ? 'on' : 'off'); } catch (e) {}
+  }
+  $('lightBtn').addEventListener('click', () => setLight(!light));
+  $('voiceBtn').addEventListener('click', () => setVoice(!voice));
+  $('flipBtn').addEventListener('click', () => { facing = facing === 'user' ? 'environment' : 'user'; if (running) startCamera(); });
+  $('startBtn').addEventListener('click', () => {
+    if ('speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); }   // unlocks speech on iOS
+    startCamera();
+  });
+  $('photoBtn').addEventListener('click', () => $('file').click());
+  $('readout').addEventListener('click', () => { if (shown) speak(shown); });
+  $('clearBtn').addEventListener('click', () => { history = []; try { localStorage.removeItem('stickerHistory'); } catch (e) {} renderHistory(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && running) { stopCamera(); $('start').hidden = false; }
+    if (!document.hidden) wakeLock = null;
+  });
+
+  setVoice(voice); setLight(light); renderHistory();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
