@@ -55,13 +55,13 @@ body:not(.lit) .lightpanel{background:var(--dark);color:#f3f4f7;--mute:#9aa0b0;-
 .finder{position:relative;width:min(100vw,46dvh);aspect-ratio:1;overflow:hidden;background:#000}
 .flip{position:absolute;inset:0}.flip.mirror{transform:scaleX(-1)}
 video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.guide{position:absolute;left:7%;top:7%;width:86%;height:86%}
+.guide{position:absolute;inset:0}
 .guide canvas,.guide img{position:absolute;inset:0;width:100%;height:100%}
 .corner{position:absolute;width:28px;height:28px;border:4px solid rgba(255,255,255,.85)}
-.corner.tl{left:-2px;top:-2px;border-right:0;border-bottom:0;border-radius:12px 0 0 0}
-.corner.tr{right:-2px;top:-2px;border-left:0;border-bottom:0;border-radius:0 12px 0 0}
-.corner.bl{left:-2px;bottom:-2px;border-right:0;border-top:0;border-radius:0 0 0 12px}
-.corner.br{right:-2px;bottom:-2px;border-left:0;border-top:0;border-radius:0 0 12px 0}
+.corner.tl{left:10px;top:10px;border-right:0;border-bottom:0;border-radius:12px 0 0 0}
+.corner.tr{right:10px;top:10px;border-left:0;border-bottom:0;border-radius:0 12px 0 0}
+.corner.bl{left:10px;bottom:10px;border-right:0;border-top:0;border-radius:0 0 0 12px}
+.corner.br{right:10px;bottom:10px;border-left:0;border-top:0;border-radius:0 0 12px 0}
 .finder.locked .corner{border-color:var(--accent)}
 .hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);max-width:92%;color:#fff;
   background:rgba(10,12,16,.72);padding:6px 12px;border-radius:999px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -113,7 +113,7 @@ input[type=file]{display:none}
       <div class="sub" id="sub">Hold it up to the top of the phone</div>
       <div class="tags" id="tags"></div>
     </div>
-    <p class="tip" id="tip">Brightness all the way up · 15–25 cm away · tilt slightly if it shines</p>
+    <p class="tip" id="tip">Brightness all the way up · whole shape in view · tilt a little if the sticker shines</p>
   </section>
 
   <section class="cam">
@@ -149,7 +149,7 @@ input[type=file]{display:none}
 {
   const CV = window.StickerCV;
   const TEMPLATES = CV.decodeTemplates(Uint8Array.from(atob(window.SHAPE_TEMPLATES_B64), c => c.charCodeAt(0)));
-  const SIZE = 240, GUIDE = 0.86;
+  const SIZE = 240, GUIDE = 1.0;   // analyse everything visible in the preview
   const COLOR_CSS = { RED: '#e02020', YELLOW: '#f2d600', GREEN: '#4fa80a', BLUE: '#00aee8' };
   const SHAPE_WORD = { ARROW: 'arrow', BOLT: 'bolt', BONE: 'bone', CIRCLE: 'circle', CLOUD: 'cloud', DONUT: 'donut', INFINITY: 'infinity', PLUS: 'plus', SQUARE: 'square', STAR: 'star' };
   const SPEAK_SHAPE = { BOLT: 'lightning bolt' };
@@ -210,8 +210,14 @@ input[type=file]{display:none}
     try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) {}
   }
 
-  // ---------- frame loop: analyse every camera frame ----------
-  let busy = false;
+  // ---------- frame loop: analyse frames as fast as the phone allows ----------
+  // The detector runs in a background worker; a new frame is grabbed the moment the previous one is done.
+  let worker = null, busy = false, frameId = 0;
+  try {
+    worker = new Worker('worker.js');
+    worker.onmessage = e => { busy = false; if (running) handle(e.data, true); };
+    worker.onerror = () => { worker = null; busy = false; };
+  } catch (e) { worker = null; }
   function loop() {
     if (!running) return;
     requestAnimationFrame(loop);
@@ -219,8 +225,15 @@ input[type=file]{display:none}
     busy = true;
     const vw = video.videoWidth, vh = video.videoHeight, side = Math.min(vw, vh) * GUIDE;
     wctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, SIZE, SIZE);
-    handle(CV.analyze(wctx.getImageData(0, 0, SIZE, SIZE), TEMPLATES), true);
-    busy = false;
+    const img = wctx.getImageData(0, 0, SIZE, SIZE);
+    if (worker) worker.postMessage({ id: ++frameId, w: SIZE, h: SIZE, buf: img.data.buffer, wantMask: $('dbgBox').open }, [img.data.buffer]);
+    else { handle(slim(CV.analyze(img, TEMPLATES)), true); busy = false; }
+  }
+  // same shape as the worker's reply
+  function slim(r) {
+    if (!r.found) return { found: false, reason: r.reason };
+    const m = new Uint8Array(SIZE * SIZE); for (let i = 0; i < m.length; i++) m[i] = r.shapeLab[i] === r.shapeId ? 1 : 0;
+    return { found: true, label: r.label, color: r.color, shape: r.shape, confidence: r.confidence, hull: r.hull, ranked: r.ranked.slice(0, 3), holes: r.features.holes, colourShare: r.ring.colourShare, mask: m };
   }
 
   // ---------- decide quickly ----------
@@ -228,22 +241,21 @@ input[type=file]{display:none}
   function handle(r, live) {
     drawOverlay(r); drawDebug(r);
     if (!live) { if (r.found) { lastAnnounced = null; lock(r.label, r.confidence); } else setHint(r.reason); return; }
-    recent.push(r.found && r.confidence >= 0.15 ? { l: r.label, c: r.confidence } : null);
-    if (recent.length > 5) recent.shift();
+    // Instant: one confident frame is enough (on your recordings, reads at 0.75+ were right ~99% of the time).
+    // Otherwise two frames in a row that agree.
+    const a = r.found && r.confidence >= 0.15 ? { l: r.label, c: r.confidence } : null;
+    const b = recent[recent.length - 1];
+    recent.push(a); if (recent.length > 4) recent.shift();
     if (!r.found) {
       setHint(r.reason);
-      if (++emptyFrames > 12) { lastAnnounced = null; $('finder').classList.remove('locked'); }
+      if (++emptyFrames > 6) { lastAnnounced = null; $('finder').classList.remove('locked'); }
       return;
     }
     emptyFrames = 0;
-    const a = recent[recent.length - 1], b = recent[recent.length - 2];
-    const counts = {};
-    for (const v of recent) if (v) counts[v.l] = (counts[v.l] || 0) + 1;
     let pick = null;
-    if (a && a.c >= 0.8 && (!b || b.l === a.l || shown === a.l)) pick = a.l;      // one very sure frame
-    else if (a && b && a.l === b.l && a.c + b.c >= 0.6) pick = a.l;               // two agreeing frames
-    else { const top = Object.entries(counts).sort((x, y) => y[1] - x[1])[0]; if (top && top[1] >= 3) pick = top[0]; }
-    if (pick) lock(pick, a ? a.c : 0.5); else setHint('Reading…');
+    if (a && a.c >= 0.75) pick = a.l;                                   // one confident frame: lock instantly
+    else if (a && b && a.l === b.l && a.c >= 0.6 && b.c >= 0.6) pick = a.l;  // or two good frames that agree
+    if (pick) lock(pick, a.c); else setHint('Reading…');
   }
 
   function setHint(t) { $('hint').textContent = t; }
@@ -269,7 +281,9 @@ input[type=file]{display:none}
   }
 
   function speak(label) {
-    if (!voice || !('speechSynthesis' in window)) return;
+    if (!voice) return;
+    if (window.AndroidTTS) { window.AndroidTTS.speak(spoken(label)); return; }   // installed Android app
+    if (!('speechSynthesis' in window)) return;
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(spoken(label)); u.rate = 1.1;
     speechSynthesis.speak(u);
@@ -304,14 +318,14 @@ input[type=file]{display:none}
     if (!$('dbgBox').open) return;
     const src = wctx.getImageData(0, 0, SIZE, SIZE), id = dctx.createImageData(SIZE, SIZE);
     for (let i = 0; i < SIZE * SIZE; i++) {
-      const on = r.shapeLab && r.shapeLab[i] === r.shapeId;
+      const on = r.mask && r.mask[i] === 1;
       for (let k = 0; k < 3; k++) id.data[4 * i + k] = on ? 255 : src.data[4 * i + k] * 0.45;
       id.data[4 * i + 3] = 255;
     }
     dctx.putImageData(id, 0, 0);
     $('dbgText').textContent = !r.found ? r.reason :
       `${r.label}  conf ${r.confidence.toFixed(2)}\n` + r.ranked.slice(0, 3).map(x => `${x.shape.padEnd(9)} ${x.d.toFixed(1)}`).join('\n') +
-      `\ncolour share ${r.ring.colourShare.toFixed(2)}  holes ${r.features.holes}`;
+      `\ncolour share ${r.colourShare.toFixed(2)}  holes ${r.holes}  ${r.ms ? r.ms.toFixed(0) + ' ms' : ''}`;
   }
 
   // ---------- photo test ----------
@@ -326,7 +340,7 @@ input[type=file]{display:none}
       stopCamera(); video.srcObject = null;
       $('still').src = work.toDataURL(); $('still').hidden = false;
       $('flip').classList.remove('mirror'); $('start').hidden = true;
-      handle(CV.analyze(wctx.getImageData(0, 0, SIZE, SIZE), TEMPLATES), false);
+      handle(slim(CV.analyze(wctx.getImageData(0, 0, SIZE, SIZE), TEMPLATES)), false);
       setTimeout(() => { $('start').hidden = false; }, 4000);
     };
     img.src = URL.createObjectURL(f);
