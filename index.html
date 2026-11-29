@@ -51,6 +51,12 @@ body:not(.lit) .lightpanel{background:var(--dark);color:#f3f4f7;--mute:#9aa0b0;-
 .sub{font-size:14px;color:var(--mute);min-height:20px}
 .tags{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute)}
 .tip{font-size:13px;color:var(--mute);text-align:center;margin:0}
+/* scanner details shown inside the lit area, so screen recordings keep the light on */
+.live{display:flex;gap:10px;align-items:center;margin:0 0 6px}
+.live canvas{width:72px;height:72px;border-radius:8px;background:#000;flex:none}
+.live pre{margin:0;font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:var(--ink)}
+body:not(.lit) .live pre{color:#f3f4f7}
+body.details .tip{display:none}
 
 /* ---- bottom: camera ---- */
 .cam{background:#000;flex:none;display:flex;justify-content:center}
@@ -101,6 +107,9 @@ input[type=file]{display:none}
       <button class="icon-btn" id="lightBtn" aria-pressed="true" aria-label="Screen light" title="Use the screen as a light">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
       </button>
+      <button class="icon-btn" id="detailsBtn" aria-pressed="false" aria-label="Show scanner details" title="Show what the scanner sees, up here">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+      </button>
       <button class="icon-btn" id="voiceBtn" aria-pressed="true" aria-label="Read results aloud" title="Read results aloud">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path id="waves" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
       </button>
@@ -115,6 +124,7 @@ input[type=file]{display:none}
       <div class="sub" id="sub">Hold it up to the top of the phone</div>
       <div class="tags" id="tags"></div>
     </div>
+    <div class="live" id="live" hidden><canvas id="liveCanvas" width="240" height="240"></canvas><pre id="liveText">–</pre></div>
     <p class="tip" id="tip">Phone brightness up (the app dims glare by itself) · whole shape in view</p>
   </section>
 
@@ -159,14 +169,15 @@ input[type=file]{display:none}
   const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
   const work = document.createElement('canvas'); work.width = work.height = SIZE;
   const wctx = work.getContext('2d', { willReadFrequently: true });
-  const dctx = $('dbgCanvas').getContext('2d');
+  const dctx = $('dbgCanvas').getContext('2d'), lctx = $('liveCanvas').getContext('2d');
 
   let stream = null, facing = 'user', running = false, voice = true, light = true, wakeLock = null;
-  let recent = [], shown = null, lastAnnounced = null, emptyFrames = 0, history = [];
+  let recent = [], shown = null, lastAnnounced = null, emptyFrames = 0, history = [], details = false;
   try {
     history = JSON.parse(localStorage.getItem('stickerHistory') || '[]');
     voice = localStorage.getItem('stickerVoice') !== 'off';
     light = localStorage.getItem('stickerLight') !== 'off';
+    details = localStorage.getItem('stickerDetails') === 'on';
   } catch (e) {}
 
   const pretty = l => { const [c, s] = l.split('_'); return c[0] + c.slice(1).toLowerCase() + ' ' + SHAPE_WORD[s]; };
@@ -226,8 +237,17 @@ input[type=file]{display:none}
     lamp = Math.max(AUTO.LAMP_LOW, Math.min(1, v));
     document.documentElement.style.setProperty('--lamp', Math.round(255 * lamp));
   }
+  // Each new sticker starts from the default: once nothing has been seen for a moment, go back to
+  // full panel + EV_START (one time per gap, so an empty bright view cannot make it flicker).
+  let lastSeen = 0, resetDone = true;
+  function seen(found) { if (found) { lastSeen = performance.now(); resetDone = false; } }
+  function resetLightIfIdle(now) {
+    if (resetDone || now - lastSeen < 1200) return;
+    resetDone = true; setLamp(1); lastRaise = now;
+    if (ae) { ae.pending = false; setEV(AUTO.EV_START); }
+  }
   function autoLightStart(track, cap) {
-    setLamp(1); lastRaise = 0;
+    setLamp(1); lastRaise = 0; resetDone = true;
     const c = cap && cap.exposureCompensation;
     if (!c || typeof c.min !== 'number') { ae = null; return; }
     ae = { track, min: Math.max(c.min, AUTO.EV_LOW), max: Math.min(c.max, AUTO.EV_HIGH), step: c.step || 1 / 3, ev: 0, pending: false, lastSet: 0 };
@@ -257,6 +277,7 @@ input[type=file]{display:none}
   function autoLight() {
     if (!running) return;
     const now = performance.now(), { glare, bright } = meter;
+    resetLightIfIdle(now);
     const evStep = ae ? Math.max(ae.step, 1 / 3) : 0;
     // the camera needs a few frames to apply a new EV, so wait for it before stepping again (avoids overshooting)
     const evReady = ae && !ae.pending && now - ae.lastSet > 220;
@@ -268,7 +289,8 @@ input[type=file]{display:none}
     } else if (bright < AUTO.DARK && now - lastRaise > 250) {        // too dark to read: more light first, then more gain
       lastRaise = now;
       if (light && lamp < 1) setLamp(lamp + 0.1);
-      else if (evReady) setEV(ae.ev + evStep);
+      // with no sticker in view (dark room / empty frame) never go brighter than the safe default
+      else if (evReady && (now - lastSeen < 1200 || ae.ev < AUTO.EV_START - evStep / 2)) setEV(ae.ev + evStep);
     } else if (bright < AUTO.OK && glare < AUTO.GLARE / 4 && now - lastRaise > 500) {
       // clean but dim: creep back toward the default (full panel, EV_START), never past it
       lastRaise = now;
@@ -297,7 +319,7 @@ input[type=file]{display:none}
     wctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, SIZE, SIZE);
     const img = wctx.getImageData(0, 0, SIZE, SIZE);
     meterFrame(img.data); autoLight();   // before the buffer is handed to the worker
-    if (worker) worker.postMessage({ id: ++frameId, w: SIZE, h: SIZE, buf: img.data.buffer, wantMask: $('dbgBox').open }, [img.data.buffer]);
+    if (worker) worker.postMessage({ id: ++frameId, w: SIZE, h: SIZE, buf: img.data.buffer, wantMask: wantDebug() }, [img.data.buffer]);
     else { handle(slim(CV.analyze(img, TEMPLATES)), true); busy = false; }
   }
   // same shape as the worker's reply
@@ -310,7 +332,7 @@ input[type=file]{display:none}
   // ---------- decide quickly ----------
   // Lock on as soon as two frames in a row agree (or one very sure frame), instead of waiting ~0.5 s.
   function handle(r, live) {
-    drawOverlay(r); drawDebug(r);
+    drawOverlay(r); drawDebug(r); if (live) seen(r.found);
     if (!live) { if (r.found) { lastAnnounced = null; lock(r.label, r.confidence); } else setHint(r.reason); return; }
     // Instant: one confident frame is enough (on your recordings, reads at 0.75+ were right ~99% of the time).
     // Otherwise two frames in a row that agree.
@@ -323,6 +345,9 @@ input[type=file]{display:none}
       return;
     }
     emptyFrames = 0;
+    // Severe glare erases parts of the outline and can give a confident wrong read. The auto light clears it
+    // within a few frames, so wait for that instead of locking.
+    if (meter.glare > AUTO.GLARE_BAD) { recent[recent.length - 1] = null; setHint('Cutting glare…'); return; }
     let pick = null;
     if (a && a.c >= 0.75) pick = a.l;                                   // one confident frame: lock instantly
     else if (a && b && a.l === b.l && a.c >= 0.6 && b.c >= 0.6) pick = a.l;  // or two good frames that agree
@@ -385,19 +410,21 @@ input[type=file]{display:none}
     octx.lineWidth = 3; octx.lineJoin = 'round'; octx.strokeStyle = COLOR_CSS[r.color] || '#fff';
     octx.beginPath(); r.hull.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1])); octx.closePath(); octx.stroke();
   }
+  const wantDebug = () => details || $('dbgBox').open;
   function drawDebug(r) {
-    if (!$('dbgBox').open) return;
+    if (!wantDebug()) return;
     const src = wctx.getImageData(0, 0, SIZE, SIZE), id = dctx.createImageData(SIZE, SIZE);
     for (let i = 0; i < SIZE * SIZE; i++) {
       const on = r.mask && r.mask[i] === 1;
       for (let k = 0; k < 3; k++) id.data[4 * i + k] = on ? 255 : src.data[4 * i + k] * 0.45;
       id.data[4 * i + 3] = 255;
     }
-    dctx.putImageData(id, 0, 0);
     const lightLine = `\nlight ${Math.round(lamp * 100)}%  EV ${ae ? ae.ev.toFixed(1) : 'n/a'}  glare ${(meter.glare * 100).toFixed(1)}%  white ${meter.bright}`;
-    $('dbgText').textContent = (!r.found ? r.reason :
+    const text = (!r.found ? r.reason :
       `${r.label}  conf ${r.confidence.toFixed(2)}\n` + r.ranked.slice(0, 3).map(x => `${x.shape.padEnd(9)} ${x.d.toFixed(1)}`).join('\n') +
       `\ncolour share ${r.colourShare.toFixed(2)}  holes ${r.holes}  ${r.ms ? r.ms.toFixed(0) + ' ms' : ''}`) + lightLine;
+    if ($('dbgBox').open) { dctx.putImageData(id, 0, 0); $('dbgText').textContent = text; }
+    if (details) { lctx.putImageData(id, 0, 0); $('liveText').textContent = text; }
   }
 
   // ---------- photo test ----------
@@ -429,6 +456,12 @@ input[type=file]{display:none}
     document.querySelector('meta[name=theme-color]').content = on ? '#ffffff' : '#101218';
     try { localStorage.setItem('stickerLight', on ? 'on' : 'off'); } catch (e) {}
   }
+  function setDetails(on) {
+    details = on; document.body.classList.toggle('details', on); $('live').hidden = !on;
+    $('detailsBtn').setAttribute('aria-pressed', String(on));
+    try { localStorage.setItem('stickerDetails', on ? 'on' : 'off'); } catch (e) {}
+  }
+  $('detailsBtn').addEventListener('click', () => setDetails(!details));
   $('lightBtn').addEventListener('click', () => setLight(!light));
   $('voiceBtn').addEventListener('click', () => setVoice(!voice));
   $('flipBtn').addEventListener('click', () => { facing = facing === 'user' ? 'environment' : 'user'; if (running) startCamera(); });
@@ -444,7 +477,7 @@ input[type=file]{display:none}
     if (!document.hidden) wakeLock = null;
   });
 
-  setVoice(voice); setLight(light); renderHistory();
+  setVoice(voice); setLight(light); setDetails(details); renderHistory();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 </script>
