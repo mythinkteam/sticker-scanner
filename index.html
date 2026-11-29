@@ -32,7 +32,9 @@ button:focus-visible{outline:3px solid var(--BLUE);outline-offset:2px}
 
 /* ---- top: light panel ---- */
 .lightpanel{flex:1;min-height:0;background:var(--light);display:flex;flex-direction:column;
-  padding:calc(env(safe-area-inset-top) + 8px) 14px 12px;transition:background .2s}
+  padding:calc(env(safe-area-inset-top) + 8px) 14px 12px}
+/* --lamp is set by the auto-light loop (dims the panel when the sticker shows glare). No transition: it must react on the next frame. */
+body.lit .lightpanel{background:rgb(var(--lamp,255),var(--lamp,255),var(--lamp,255))}
 body:not(.lit) .lightpanel{background:var(--dark);color:#f3f4f7;--mute:#9aa0b0;--panel:var(--dark-panel)}
 .bar{display:flex;align-items:center;gap:8px}
 .bar h1{flex:1;margin:0;font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px}
@@ -113,7 +115,7 @@ input[type=file]{display:none}
       <div class="sub" id="sub">Hold it up to the top of the phone</div>
       <div class="tags" id="tags"></div>
     </div>
-    <p class="tip" id="tip">Brightness all the way up · whole shape in view · tilt a little if the sticker shines</p>
+    <p class="tip" id="tip">Phone brightness up (the app dims glare by itself) · whole shape in view</p>
   </section>
 
   <section class="cam">
@@ -192,7 +194,7 @@ input[type=file]{display:none}
     running = true; recent = []; lastAnnounced = null;
     requestAnimationFrame(loop);
   }
-  function stopCamera() { running = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
+  function stopCamera() { running = false; ae = null; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
   function showErr(m) { $('err').textContent = m; $('err').hidden = false; $('start').hidden = false; }
 
   // Meter exposure on the centre (the sticker), not the bright wall behind it. Android Chrome honours this.
@@ -201,10 +203,78 @@ input[type=file]{display:none}
     const cap = track.getCapabilities(), adv = {};
     if (cap.exposureMode && cap.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
     if ('pointsOfInterest' in cap) adv.pointsOfInterest = [{ x: 0.5, y: 0.5 }];
-    if (cap.exposureCompensation) adv.exposureCompensation = Math.min(cap.exposureCompensation.max, Math.max(cap.exposureCompensation.min, 0.7));
     if (cap.whiteBalanceMode && cap.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
     if (cap.focusMode && cap.focusMode.includes('continuous')) adv.focusMode = 'continuous';
     for (const k of Object.keys(adv)) { try { await track.applyConstraints({ advanced: [{ [k]: adv[k] }] }); } catch (e) {} }
+    autoLightStart(track, cap);
+  }
+
+  // ---------- auto light: fight glare fast ----------
+  // Two knobs: the camera's exposure compensation (EV) and the white light panel's brightness (--lamp).
+  // Every frame we meter the centre of the picture:
+  //   - glare  = share of pixels blown out to pure white (that is what erases the black outline)
+  //   - bright = 97th percentile of min(R,G,B), roughly "how white the white paper reads"
+  // Glare -> dim the panel at once (shows on the next frame) and step the EV down. Too dark -> slowly back up.
+  // Default start: EV -0.7 with the panel at full. A simulation over all 40 stickers with screen glare
+  // read 100% from -2 EV to 0 EV but collapsed above about +0.4 EV (the old fixed +0.7 sat in the bad zone),
+  // and the detector copes with dark frames, so starting a little under-exposed is the safe side.
+  const AUTO = { EV_START: -0.7, EV_LOW: -2, EV_HIGH: 0.3, LAMP_LOW: 0.55,
+                 GLARE: 0.012, GLARE_BAD: 0.05, DARK: 110, OK: 185 };
+  let ae = null;   // { track, min, max, step, ev, pending, lastSet }
+  let lamp = 1, lastRaise = 0, meter = { glare: 0, bright: 0 };
+  function setLamp(v) {
+    lamp = Math.max(AUTO.LAMP_LOW, Math.min(1, v));
+    document.documentElement.style.setProperty('--lamp', Math.round(255 * lamp));
+  }
+  function autoLightStart(track, cap) {
+    setLamp(1); lastRaise = 0;
+    const c = cap && cap.exposureCompensation;
+    if (!c || typeof c.min !== 'number') { ae = null; return; }
+    ae = { track, min: Math.max(c.min, AUTO.EV_LOW), max: Math.min(c.max, AUTO.EV_HIGH), step: c.step || 1 / 3, ev: 0, pending: false, lastSet: 0 };
+    setEV(AUTO.EV_START);
+  }
+  function setEV(v) {
+    if (!ae) return;
+    v = Math.max(ae.min, Math.min(ae.max, Math.round(v / ae.step) * ae.step));
+    if (Math.abs(v - ae.ev) < ae.step / 2 || ae.pending) return;
+    ae.pending = true; ae.lastSet = performance.now(); ae.ev = v;
+    ae.track.applyConstraints({ advanced: [{ exposureCompensation: v }] }).catch(() => {}).then(() => { if (ae) ae.pending = false; });
+  }
+  const hist = new Uint32Array(256);
+  function meterFrame(d) {
+    // centre 70% of the frame, every 2nd pixel: ~7k samples, well under a millisecond
+    hist.fill(0); let n = 0, blown = 0;
+    const a = Math.round(SIZE * 0.15), b = SIZE - a;
+    for (let y = a; y < b; y += 2) for (let x = a; x < b; x += 2) {
+      const i = 4 * (y * SIZE + x), m = Math.min(d[i], d[i + 1], d[i + 2]);
+      hist[m]++; n++; if (m >= 250) blown++;
+    }
+    let k = 255, acc = 0; const want = n * 0.03;
+    while (k > 0 && (acc += hist[k]) < want) k--;
+    meter.glare = blown / n; meter.bright = k;
+  }
+  let lastLamp = 0;
+  function autoLight() {
+    if (!running) return;
+    const now = performance.now(), { glare, bright } = meter;
+    const evStep = ae ? Math.max(ae.step, 1 / 3) : 0;
+    // the camera needs a few frames to apply a new EV, so wait for it before stepping again (avoids overshooting)
+    const evReady = ae && !ae.pending && now - ae.lastSet > 220;
+    if (glare > AUTO.GLARE) {
+      const big = glare > AUTO.GLARE_BAD;
+      if (light && now - lastLamp > 60) { lastLamp = now; setLamp(lamp - (big ? 0.15 : 0.08)); }   // shows on the next frame
+      if (evReady) setEV(ae.ev - (big ? 2 : 1) * evStep);
+      lastRaise = now;                                               // no raising right after glare
+    } else if (bright < AUTO.DARK && now - lastRaise > 250) {        // too dark to read: more light first, then more gain
+      lastRaise = now;
+      if (light && lamp < 1) setLamp(lamp + 0.1);
+      else if (evReady) setEV(ae.ev + evStep);
+    } else if (bright < AUTO.OK && glare < AUTO.GLARE / 4 && now - lastRaise > 500) {
+      // clean but dim: creep back toward the default (full panel, EV_START), never past it
+      lastRaise = now;
+      if (light && lamp < 1) setLamp(lamp + 0.05);
+      else if (evReady && ae.ev < AUTO.EV_START - evStep / 2) setEV(ae.ev + evStep);
+    }
   }
   async function keepAwake() {
     try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) {}
@@ -226,6 +296,7 @@ input[type=file]{display:none}
     const vw = video.videoWidth, vh = video.videoHeight, side = Math.min(vw, vh) * GUIDE;
     wctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, SIZE, SIZE);
     const img = wctx.getImageData(0, 0, SIZE, SIZE);
+    meterFrame(img.data); autoLight();   // before the buffer is handed to the worker
     if (worker) worker.postMessage({ id: ++frameId, w: SIZE, h: SIZE, buf: img.data.buffer, wantMask: $('dbgBox').open }, [img.data.buffer]);
     else { handle(slim(CV.analyze(img, TEMPLATES)), true); busy = false; }
   }
@@ -323,9 +394,10 @@ input[type=file]{display:none}
       id.data[4 * i + 3] = 255;
     }
     dctx.putImageData(id, 0, 0);
-    $('dbgText').textContent = !r.found ? r.reason :
+    const lightLine = `\nlight ${Math.round(lamp * 100)}%  EV ${ae ? ae.ev.toFixed(1) : 'n/a'}  glare ${(meter.glare * 100).toFixed(1)}%  white ${meter.bright}`;
+    $('dbgText').textContent = (!r.found ? r.reason :
       `${r.label}  conf ${r.confidence.toFixed(2)}\n` + r.ranked.slice(0, 3).map(x => `${x.shape.padEnd(9)} ${x.d.toFixed(1)}`).join('\n') +
-      `\ncolour share ${r.colourShare.toFixed(2)}  holes ${r.holes}  ${r.ms ? r.ms.toFixed(0) + ' ms' : ''}`;
+      `\ncolour share ${r.colourShare.toFixed(2)}  holes ${r.holes}  ${r.ms ? r.ms.toFixed(0) + ' ms' : ''}`) + lightLine;
   }
 
   // ---------- photo test ----------
