@@ -1,6 +1,6 @@
 // Offline cache for the app shell. Bump VERSION after changing any file.
 // Network first: a normal refresh always gets the newest version; the saved copy is only used offline.
-const VERSION = 'sticker-scanner-v7';
+const VERSION = 'sticker-scanner-v8';
 const FILES = ['./', 'index.html', 'classifier.js', 'data.js', 'worker.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable.png', 'apple-touch-icon.png'];
 // cache: 'reload' skips the browser's HTTP cache (GitHub Pages keeps files 10 min), so the saved copy is really new
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSION)

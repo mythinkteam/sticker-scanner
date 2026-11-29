@@ -1,5 +1,6 @@
 # Builds the Sticker Scanner Android app (.apk) on GitHub's servers every time the files change.
-# The finished app appears under this repo's "Releases" as StickerScanner.apk.
+# The finished app appears under this repo's "Releases" as StickerScanner.apk:
+#   https://github.com/mythinkteam/sticker-scanner/releases/latest/download/StickerScanner.apk
 name: Build Android app
 
 on:
@@ -14,49 +15,53 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
+      # Work in a separate "build" folder: the repo's own android/ folder (our extra files) would clash
+      # with the android/ project that Capacitor creates.
       - name: Collect the web app
         run: |
-          mkdir www
-          cp index.html classifier.js data.js worker.js manifest.webmanifest *.png www/
+          mkdir -p build/www
+          cp index.html classifier.js data.js worker.js manifest.webmanifest *.png build/www/
 
       - name: Create the Android project (Capacitor)
+        working-directory: build
         run: |
           npm init -y
-          npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8
+          npm install @capacitor/core @capacitor/cli @capacitor/android
           npx cap init "Sticker Scanner" com.mythinkteam.stickerscanner --web-dir=www
           npx cap add android
 
-      - name: Full brightness, speech, camera permission, app icon
+      - name: Screen brightness, speech, camera permission, app icon
+        working-directory: build
         run: |
-          cp android/MainActivity.java android/app/src/main/java/com/mythinkteam/stickerscanner/MainActivity.java
+          cp ../android/MainActivity.java android/app/src/main/java/com/mythinkteam/stickerscanner/MainActivity.java
           sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />#' android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.CAMERA' android/app/src/main/AndroidManifest.xml
           rm -rf android/app/src/main/res/mipmap-anydpi-v26
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             dir=android/app/src/main/res/mipmap-$d
-            cp android/icons/mipmap-$d/ic_launcher.png $dir/ic_launcher.png
-            cp android/icons/mipmap-$d/ic_launcher.png $dir/ic_launcher_round.png
+            cp ../android/icons/mipmap-$d/ic_launcher.png $dir/ic_launcher.png
+            cp ../android/icons/mipmap-$d/ic_launcher.png $dir/ic_launcher_round.png
             rm -f $dir/ic_launcher_foreground.png
           done
           npx cap sync android
 
       - name: Build the APK
+        working-directory: build/android
         run: |
-          cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../StickerScanner.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../../StickerScanner.apk
 
       - name: Publish to Releases
         env:

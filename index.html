@@ -233,9 +233,17 @@ input[type=file]{display:none}
                  GLARE: 0.012, GLARE_BAD: 0.05, DARK: 110, OK: 185 };
   let ae = null;   // { track, min, max, step, ev, pending, lastSet }
   let lamp = 1, lastRaise = 0, meter = { glare: 0, bright: 0 };
+  // In the Android app (window.AndroidScreen) the lamp is the phone's real screen brightness, with a wider range;
+  // in the browser it can only grey the white panel.
+  const NATIVE = () => !!window.AndroidScreen;
+  let nativeSent = -2;
   function setLamp(v) {
-    lamp = Math.max(AUTO.LAMP_LOW, Math.min(1, v));
-    document.documentElement.style.setProperty('--lamp', Math.round(255 * lamp));
+    lamp = Math.max(NATIVE() ? 0.3 : AUTO.LAMP_LOW, Math.min(1, v));
+    if (NATIVE()) {
+      document.documentElement.style.setProperty('--lamp', 255);
+      const b = light ? Math.round(lamp * 100) / 100 : -1;          // -1 = phone's own brightness
+      if (b !== nativeSent) { nativeSent = b; try { window.AndroidScreen.setBrightness(b); } catch (e) {} }
+    } else document.documentElement.style.setProperty('--lamp', Math.round(255 * lamp));
   }
   // Each new sticker starts from the default: once nothing has been seen for a moment, go back to
   // full panel + EV_START (one time per gap, so an empty bright view cannot make it flicker).
@@ -455,6 +463,7 @@ input[type=file]{display:none}
     light = on; document.body.classList.toggle('lit', on); $('lightBtn').setAttribute('aria-pressed', String(on));
     document.querySelector('meta[name=theme-color]').content = on ? '#ffffff' : '#101218';
     try { localStorage.setItem('stickerLight', on ? 'on' : 'off'); } catch (e) {}
+    setLamp(lamp);
   }
   function setDetails(on) {
     details = on; document.body.classList.toggle('details', on); $('live').hidden = !on;
@@ -478,7 +487,12 @@ input[type=file]{display:none}
   });
 
   setVoice(voice); setLight(light); setDetails(details); renderHistory();
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // Android app: the native hooks (speech, brightness) attach on page load; if this first load beat them, reload once
+  try {
+    if (window.Capacitor && !window.AndroidScreen && !sessionStorage.getItem('hooksReload')) { sessionStorage.setItem('hooksReload', '1'); location.reload(); }
+  } catch (e) {}
+  // no offline worker inside the Android app: its files are already on the phone
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.Capacitor) {
     // when a newer version takes over, reload once so it shows right away (not on the next refresh)
     const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
